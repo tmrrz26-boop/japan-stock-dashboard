@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<!-- iPhone ホーム画面追加（Webアプリ化）用設定 -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="日本株マクロ">
+<link rel="manifest" href="manifest.json">
+
+<title>日本株トレード特化｜マクロ経済 ＆ 金融占星術ダッシュボード</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+
+<header>
+  <h1>🇯🇵 日本株トレード特化｜マクロ ＆ 占星術</h1>
+  <div class="header-meta">
+    <span id="baseDateDisplay">基準日: ---</span>
+    <span class="badge-status" id="currentRegimeBadge">現在局面: 読み込み中...</span>
+  </div>
+</header>
+
+<div class="dashboard-grid">
+
+  <!-- 1. 日本株直結の厳選6指標 -->
+  <section class="card macro-summary">
+    <div class="card-header">
+      <span class="card-title">1. 日本株ドライバー厳選6指標</span>
+      <span class="card-subtitle">為替・金利・景況感・国内需給</span>
+    </div>
+    <div class="kpi-grid" id="kpiGrid">
+      <!-- data.js から自動生成 -->
+    </div>
+  </section>
+
+  <!-- 1-B. 日本株ドライバー連動4象限マトリクス -->
+  <section class="card cycle-matrix">
+    <div class="card-header">
+      <span class="card-title">日本株物色パターン（タップで切替）</span>
+      <span class="card-subtitle">為替 × 金利マトリクス</span>
+    </div>
+    <div class="matrix-grid" id="matrixGrid">
+      <!-- data.js から自動生成 -->
+    </div>
+  </section>
+
+  <!-- 2. 日経平均 ＋ S&P500 推移 ＆ 日米政治・金融占星術統合タイムライン -->
+  <section class="card chart-astro-section">
+    <div class="card-header">
+      <span class="card-title">2. 日経平均（実績＋予測）＆ S&P500 ／ 政治・占星術</span>
+      <span class="card-subtitle">政策イベントと天体変化日の重なりを監視</span>
+    </div>
+    <div class="chart-container">
+      <canvas id="japanMacroChart"></canvas>
+    </div>
+
+    <div class="timeline-legend">
+      <span class="legend-tag"><span class="dot-pol"></span>日米政治・金融</span>
+      <span class="legend-tag"><span class="dot-ast"></span>金融占星術</span>
+      <span class="legend-tag"><span class="dot-wrn"></span>複合警戒</span>
+    </div>
+
+    <div class="integrated-timeline" id="integratedTimeline">
+      <!-- data.js から自動生成 -->
+    </div>
+  </section>
+
+  <!-- 3. 東証厳選8セクター 資金循環ヒートマップ -->
+  <section class="card sector-section">
+    <div class="card-header">
+      <span class="card-title">3. 東証厳選8セクター 資金循環</span>
+      <span class="card-subtitle">外需・金融・内需の騰落率</span>
+    </div>
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>東証セクター</th>
+            <th>1週</th>
+            <th>1ヶ月</th>
+            <th>3ヶ月</th>
+          </tr>
+        </thead>
+        <tbody id="sectorTableBody">
+          <!-- data.js から自動生成 -->
+        </tbody>
+      </table>
+    </div>
+    <div class="sector-note" id="sectorNote">
+      <!-- data.js から自動生成 -->
+    </div>
+  </section>
+
+  <!-- 4. 過去〜現在〜未来 シナリオビルダー -->
+  <section class="card scenario-section">
+    <div class="card-header">
+      <div class="btn-group">
+        <span class="card-title">4. 過去〜現在〜未来 シナリオビルダー</span>
+        <span class="save-msg" id="saveMsg">✓ 保存完了</span>
+      </div>
+      <div class="btn-group">
+        <button class="btn-reset" onclick="resetScenarios()">初期化</button>
+        <button class="btn-save" onclick="saveScenarios()">シナリオ保存</button>
+      </div>
+    </div>
+    <div class="scenario-grid">
+      <div class="scenario-box past">
+        <h3>① 過去〜現在の文脈（事実整理）</h3>
+        <textarea id="notePast"></textarea>
+      </div>
+      <div class="scenario-box bull">
+        <h3>② 未来：ポジティブシナリオ（強気）</h3>
+        <textarea id="noteBull"></textarea>
+      </div>
+      <div class="scenario-box bear">
+        <h3>③ 未来：ネガティブシナリオ（弱気）</h3>
+        <textarea id="noteBear"></textarea>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

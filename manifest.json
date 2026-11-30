@@ -1,0 +1,8 @@
+{
+  "name": "日本株トレード マクロ＆占星術ダッシュボード",
+  "short_name": "日本株マクロ",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a"
+}
