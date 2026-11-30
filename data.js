@@ -1,5 +1,5 @@
 const DASHBOARD_DATA = {
-  "baseDate": "2026-11-30 23:02 JST（自動取得）",
+  "baseDate": "2026-11-30 23:09 JST（自動取得）",
   "activeMatrixIndex": 0,
   "kpis": [
     {
@@ -44,9 +44,9 @@ const DASHBOARD_DATA = {
     },
     {
       "label": "⑥ 米国VIX指数（恐怖指数）",
-      "value": "23.8",
+      "value": "23.9",
       "subValue": "海外勢リスク許容度指標",
-      "diffLeft": "前週比: -2.8",
+      "diffLeft": "前週比: -2.7",
       "diffRight": "ボラ拡大警戒",
       "status": "down"
     }
