@@ -1,27 +1,29 @@
+import io
 import json
+import urllib.request
 from datetime import datetime, timedelta, timezone
+import pandas as pd
 import yfinance as yf
 import ephem
+from bs4 import BeautifulSoup
 
 # ==========================================
-# 1. 手動更新・固定設定エリア（月次指標・政治イベント・シナリオ初期値）
+# 1. 手動更新・フォールバック設定エリア
 # ==========================================
 MANUAL_CONFIG = {
-    # 日本10年債利回り（yfinanceで取れない場合のフォールバック値）
-    "jp_10y_yield": 1.05,
-    # 日銀短観（大企業製造業DI）
+    # 財務省CSV取得失敗時のフォールバック値
+    "jp_10y_yield_fallback": 1.05,
+    # 騰落レシオ取得失敗時のフォールバック値
+    "toraku_ratio_fallback": "112.5%",
+    # 日銀短観（大企業製造業DI）※四半期更新
     "tankan_di": "+14",
     "tankan_sub": "先行きDI: +15（改善継続）",
     "tankan_diff": "前回比: +2pt",
-    # 米ISM製造業景況指数
+    # 米ISM製造業景況指数 ※月次更新
     "ism_mfg": "51.2",
     "ism_sub": "新規受注: 52.4（50超え拡大）",
     "ism_diff": "前回: 49.8",
-    # 東証プライム 騰落レシオ(25日)
-    "toraku_ratio": "112.5%",
-    "toraku_sub": "信用評価損益率: -5.8%",
-    "toraku_diff": "過熱ライン120%未満",
-    # 日米政治・金融イベント（重要日程を手動リスト化）
+    # 日米政治・金融イベント
     "politics_events": [
         {
             "date": "12/17-18",
@@ -45,8 +47,95 @@ SECTOR_ETFS = [
 
 
 # ==========================================
-# 2. 株価・為替・金利データ取得関数
+# 2. 自動取得関数群（日本10年債 / 騰落レシオ / yfinance）
 # ==========================================
+def fetch_jp_10y_yield():
+    """財務省「国債金利情報（当月分CSV）」から最新の日本10年債利回りを取得"""
+    url = "https://www.mof.go.jp/jgbs/reference/interest_rate/jgbcm.csv"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as res:
+            raw_bytes = res.read()
+        # 財務省CSVはShift-JIS（cp932）で配信されている
+        csv_text = raw_bytes.decode("cp932", errors="ignore")
+        lines = [line for line in csv_text.splitlines() if line.strip()]
+
+        # ヘッダー行（「基準日」または「10年」を含む行）を特定
+        header_idx = 0
+        for i, line in enumerate(lines):
+            if "10年" in line:
+                header_idx = i
+                break
+
+        df = pd.read_csv(io.StringIO("\n".join(lines[header_idx:])))
+        col_10y = [c for c in df.columns if "10年" in str(c)][0]
+        date_col = df.columns[0]
+
+        # 数値に変換できる有効行だけを抽出
+        df[col_10y] = pd.to_numeric(df[col_10y], errors="coerce")
+        df = df.dropna(subset=[col_10y])
+
+        latest_val = round(float(df[col_10y].iloc[-1]), 3)
+        latest_date = str(df[date_col].iloc[-1]).strip()
+        prev_val = round(float(df[col_10y].iloc[-2]), 3) if len(df) >= 2 else latest_val
+        diff_val = round(latest_val - prev_val, 3)
+
+        print(f"[OK] 日本10年債利回り取得成功: {latest_val}% ({latest_date})")
+        return latest_val, diff_val, latest_date
+    except Exception as e:
+        print(f"[WARN] 日本10年債利回りの自動取得に失敗（フォールバック使用）: {e}")
+        return MANUAL_CONFIG["jp_10y_yield_fallback"], 0.0, "固定値"
+
+
+def fetch_toraku_ratio():
+    """日経平均プロフィルから最新の東証プライム25日騰落レシオを取得"""
+    url = "https://indexes.nikkei.co.jp/nkave/archives/data?list=advdec"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as res:
+            html = res.read().decode("utf-8", errors="ignore")
+
+        soup = BeautifulSoup(html, "html.parser")
+        table = soup.find("table")
+        if not table:
+            raise ValueError("テーブル要素が見つかりません")
+
+        rows = table.find_all("tr")
+        # ヘッダー行から「25日」の列インデックスを探す
+        headers = [th.get_text(strip=True) for th in rows[0].find_all(["th", "td"])]
+        idx_25 = next((i for i, h in enumerate(headers) if "25" in h), None)
+        if idx_25 is None:
+            raise ValueError("25日列が見つかりません")
+
+        # 最新のデータ行（2行目以降で数値が入っている最初の行）を取得
+        valid_vals = []
+        latest_date = ""
+        for r in rows[1:]:
+            cols = [td.get_text(strip=True) for td in r.find_all(["th", "td"])]
+            if len(cols) > idx_25:
+                val_str = cols[idx_25].replace("%", "").replace(",", "").strip()
+                try:
+                    val_float = float(val_str)
+                    valid_vals.append((cols[0], val_float))
+                    if len(valid_vals) >= 2:
+                        break
+                except ValueError:
+                    continue
+
+        if not valid_vals:
+            raise ValueError("有効な数値行が見つかりません")
+
+        latest_date, latest_val = valid_vals[0]
+        prev_val = valid_vals[1][1] if len(valid_vals) >= 2 else latest_val
+        diff_val = round(latest_val - prev_val, 1)
+
+        print(f"[OK] 東証プライム25日騰落レシオ取得成功: {latest_val}% ({latest_date})")
+        return latest_val, diff_val, latest_date
+    except Exception as e:
+        print(f"[WARN] 騰落レシオの自動取得に失敗（フォールバック使用）: {e}")
+        return None, 0.0, "固定値"
+
+
 def get_history_df(ticker: str, period: str = "6mo"):
     try:
         df = yf.Ticker(ticker).history(period=period)
@@ -69,9 +158,8 @@ def calc_return(df, trading_days: int) -> float:
 # ==========================================
 def get_astro_events(base_dt: datetime):
     events = []
-    chart_markers = {}  # 日付文字列("MM/DD") -> ラベル付与用
+    chart_markers = {}
 
-    # ① 水星・火星の逆行判定（現在〜14日後までチェック）
     planets = [
         ("水星", ephem.Mercury, "通信・システム障害やブレイクのダマシに警戒。利確は早め（1.5R目安）。"),
         ("火星", ephem.Mars, "ボラティリティ急拡大・突発的な急落スパイクに警戒。ロットを半分に抑制。")
@@ -84,12 +172,9 @@ def get_astro_events(base_dt: datetime):
             d1 = ephem.Date(target_dt)
             d0 = ephem.Date(target_dt - timedelta(days=1))
 
-            p1 = p_class(d1)
-            p0 = p_class(d0)
-            lon1 = float(ephem.Ecliptic(p1).lon)
-            lon0 = float(ephem.Ecliptic(p0).lon)
+            lon1 = float(ephem.Ecliptic(p_class(d1)).lon)
+            lon0 = float(ephem.Ecliptic(p_class(d0)).lon)
 
-            # 黄経の差分（0度跨ぎ補正）
             diff = lon1 - lon0
             if diff < -3.14:
                 diff += 6.283185
@@ -110,7 +195,6 @@ def get_astro_events(base_dt: datetime):
             })
             chart_markers[start_str] = f"[{p_name}逆行]"
 
-    # ② 直近の新月・満月（前後14日以内）
     start_search = ephem.Date(base_dt - timedelta(days=3))
     end_search = base_dt + timedelta(days=18)
 
@@ -138,7 +222,6 @@ def get_astro_events(base_dt: datetime):
         })
         chart_markers[d_str] = "[満月]"
 
-    # 政治イベントをタイムラインに合流
     for pol in MANUAL_CONFIG["politics_events"]:
         events.append({
             "type": "politics",
@@ -158,28 +241,51 @@ def main():
     now = datetime.now(jst)
     print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] データ取得を開始します...")
 
-    # 主要指数・為替・金利の取得
+    # 自動取得①：日本10年債利回り（財務省）＆ 騰落レシオ（日経プロフィル）
+    jp10y_now, jp10y_diff, jp10y_date = fetch_jp_10y_yield()
+    toraku_val, toraku_diff, toraku_date = fetch_toraku_ratio()
+
+    # 自動取得②：主要指数・為替・金利（yfinance）
     df_n225 = get_history_df("^N225", "3mo")
     df_sp500 = get_history_df("^GSPC", "3mo")
     df_usdjpy = get_history_df("JPY=X", "3mo")
     df_us10y = get_history_df("^TNX", "3mo")
     df_vix = get_history_df("^VIX", "1mo")
 
-    # 最新値と前月比（約20営業日前比）の計算
     usdjpy_now = round(df_usdjpy["Close"].iloc[-1], 2) if df_usdjpy is not None else 150.0
     usdjpy_mom = calc_return(df_usdjpy, 20)
 
     us10y_now = round(df_us10y["Close"].iloc[-1], 2) if df_us10y is not None else 4.20
-    jp10y_now = MANUAL_CONFIG["jp_10y_yield"]
     rate_diff = round(us10y_now - jp10y_now, 2)
 
     vix_now = round(df_vix["Close"].iloc[-1], 1) if df_vix is not None else 15.0
     vix_diff = round(df_vix["Close"].iloc[-1] - df_vix["Close"].iloc[-6], 1) if (df_vix is not None and len(df_vix) >= 6) else 0.0
 
+    # 騰落レシオの表示用テキスト整形
+    if toraku_val is not None:
+        toraku_display = f"{toraku_val:.1f}%"
+        toraku_sub = f"基準日: {toraku_date} / 120%超で過熱"
+        toraku_diff_str = f"前日比: {toraku_diff:+.1f}pt"
+        if toraku_val >= 120.0:
+            toraku_right = "過熱圏・高値警戒"
+            toraku_status = "down"
+        elif toraku_val <= 80.0:
+            toraku_right = "売られすぎ・底打ち圏"
+            toraku_status = "up"
+        else:
+            toraku_right = "中立圏・押し目余地"
+            toraku_status = "neutral"
+    else:
+        toraku_display = MANUAL_CONFIG["toraku_ratio_fallback"]
+        toraku_sub = "フォールバック値表示中"
+        toraku_diff_str = "120%超で過熱警戒"
+        toraku_right = "要確認"
+        toraku_status = "neutral"
+
     # 占星術イベント計算
     timeline_events, chart_markers = get_astro_events(now)
 
-    # チャート用データ作成（直近15営業日の実績 ＋ 未来5日分の予測枠）
+    # チャート用データ作成
     labels = []
     nikkei_actual = []
     sp500_actual = []
@@ -192,7 +298,6 @@ def main():
             labels.append(f"{d_str}{marker}")
             nikkei_actual.append(round(row["Close"], 0))
 
-            # 同日または直近のS&P500終値をマッピング
             sp_sub = df_sp500[df_sp500.index <= dt]
             sp_val = round(sp_sub["Close"].iloc[-1], 0) if len(sp_sub) > 0 else None
             sp500_actual.append(sp_val)
@@ -201,7 +306,6 @@ def main():
     nikkei_bull = [None] * (len(nikkei_actual) - 1) + [last_n225]
     nikkei_bear = [None] * (len(nikkei_actual) - 1) + [last_n225]
 
-    # 未来5営業日分の予測線（+1.5% / -2.0% の目安ガイドライン）
     for step in range(1, 6):
         future_dt = now + timedelta(days=step * 2)
         d_str = future_dt.strftime("%m/%d")
@@ -212,7 +316,7 @@ def main():
         nikkei_bull.append(round(last_n225 * (1 + 0.004 * step), 0))
         nikkei_bear.append(round(last_n225 * (1 - 0.005 * step), 0))
 
-    # 東証8セクター騰落率の取得
+    # 東証8セクター騰落率
     sectors_data = []
     for sec in SECTOR_ETFS:
         df_sec = get_history_df(sec["ticker"], "6mo")
@@ -227,7 +331,6 @@ def main():
             "m3": m3
         })
 
-    # セクター騰落率トップの自動コメント生成
     sorted_m1 = sorted(sectors_data, key=lambda x: x["m1"], reverse=True)
     top1, top2 = sorted_m1[0], sorted_m1[1]
     bottom1 = sorted_m1[-1]
@@ -238,17 +341,18 @@ def main():
         f"一方、<strong>「{bottom1['name']}（{bottom1['m1']:+.1f}%）」</strong>から資金が流出中。"
     )
 
-    # 現在の相場マトリクス自動判定（ドル円150円以上＝円安、米10年4.0%以上＝金利高を基準）
-    if usdjpy_now >= 150.0 and us10y_now >= 4.0:
-        active_matrix = 0  # 円安 × 金利上昇
-    elif usdjpy_now >= 150.0 and us10y_now < 4.0:
-        active_matrix = 1  # 円安 × 金利低下
-    elif usdjpy_now < 150.0 and us10y_now >= 4.0:
-        active_matrix = 2  # 円高 × 金利上昇
+    # 相場マトリクス判定（ドル円150円基準 × 米10年4.0%または日本10年1.0%基準）
+    is_weak_yen = usdjpy_now >= 150.0
+    is_high_rate = (us10y_now >= 4.0) or (jp10y_now >= 1.0)
+    if is_weak_yen and is_high_rate:
+        active_matrix = 0
+    elif is_weak_yen and not is_high_rate:
+        active_matrix = 1
+    elif not is_weak_yen and is_high_rate:
+        active_matrix = 2
     else:
-        active_matrix = 3  # 円高 × 金利低下
+        active_matrix = 3
 
-    # DASHBOARD_DATA オブジェクトの構築
     dashboard_data = {
         "baseDate": now.strftime("%Y-%m-%d %H:%M JST（自動取得）"),
         "activeMatrixIndex": active_matrix,
@@ -264,10 +368,10 @@ def main():
             {
                 "label": "② 日米10年債金利差 / 日本10年",
                 "value": f"{rate_diff:.2f}% (日:{jp10y_now:.2f}%)",
-                "subValue": f"米10年債利回り: {us10y_now:.2f}%",
-                "diffLeft": "金利差監視",
+                "subValue": f"米10年: {us10y_now:.2f}% / 財務省({jp10y_date})",
+                "diffLeft": f"日本10年前日差: {jp10y_diff:+.3f}%",
                 "diffRight": "銀行・保険に影響",
-                "status": "up" if rate_diff >= 3.0 else "neutral"
+                "status": "up" if jp10y_diff >= 0 else "neutral"
             },
             {
                 "label": "③ 日銀短観（大企業製造業DI）",
@@ -287,11 +391,11 @@ def main():
             },
             {
                 "label": "⑤ 東証プライム 騰落レシオ(25日)",
-                "value": MANUAL_CONFIG["toraku_ratio"],
-                "subValue": MANUAL_CONFIG["toraku_sub"],
-                "diffLeft": MANUAL_CONFIG["toraku_diff"],
-                "diffRight": "120%超で過熱警戒",
-                "status": "neutral"
+                "value": toraku_display,
+                "subValue": toraku_sub,
+                "diffLeft": toraku_diff_str,
+                "diffRight": toraku_right,
+                "status": toraku_status
             },
             {
                 "label": "⑥ 米国VIX指数（恐怖指数）",
@@ -335,18 +439,17 @@ def main():
         "sectors": sectors_data,
         "sectorObservation": sector_obs,
         "defaultScenarios": {
-            "past": f"【自動取得サマリー】ドル円 {usdjpy_now:.2f}円、米10年債 {us10y_now:.2f}%。1ヶ月資金流入トップは「{top1['name']}」。",
+            "past": f"【自動取得サマリー】ドル円 {usdjpy_now:.2f}円、日本10年債 {jp10y_now:.2f}%（米10年 {us10y_now:.2f}%）、騰落レシオ {toraku_display}。1ヶ月資金流入トップは「{top1['name']}」。",
             "bull": "【条件】米国株の底堅さと円安基調が維持される場合。\n【日本株戦略】ネットキャッシュ比率の高い割安シクリカル（機械・化学・商社）を押し目買い。",
             "bear": "【条件】日銀タカ派化や米指標悪化で急激な円高（147円割れ等）が進行した場合。\n【日本株戦略】外需株を手仕舞いし、逆行・重要イベント通過までキャッシュ比率を引き上げる。"
         }
     }
 
-    # data.js として書き出し
     js_content = f"const DASHBOARD_DATA = {json.dumps(dashboard_data, ensure_ascii=False, indent=2)};\n"
     with open("data.js", "w", encoding="utf-8") as f:
         f.write(js_content)
 
-    print("完了: data.js を最新データで更新しました！index.html をブラウザで再読み込みしてください。")
+    print("完了: data.js を最新データで更新しました！")
 
 
 if __name__ == "__main__":
