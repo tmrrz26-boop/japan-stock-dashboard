@@ -56,11 +56,9 @@ def fetch_jp_10y_yield():
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=15) as res:
             raw_bytes = res.read()
-        # 財務省CSVはShift-JIS（cp932）で配信されている
         csv_text = raw_bytes.decode("cp932", errors="ignore")
         lines = [line for line in csv_text.splitlines() if line.strip()]
 
-        # ヘッダー行（「基準日」または「10年」を含む行）を特定
         header_idx = 0
         for i, line in enumerate(lines):
             if "10年" in line:
@@ -71,7 +69,6 @@ def fetch_jp_10y_yield():
         col_10y = [c for c in df.columns if "10年" in str(c)][0]
         date_col = df.columns[0]
 
-        # 数値に変換できる有効行だけを抽出
         df[col_10y] = pd.to_numeric(df[col_10y], errors="coerce")
         df = df.dropna(subset=[col_10y])
 
@@ -89,7 +86,6 @@ def fetch_jp_10y_yield():
 
 def fetch_toraku_ratio():
     """東証プライム25日騰落レシオと最新基準日を確実に取得する"""
-    # 騰落レシオ公開サイト（静的HTMLでテーブルが安定しているソース）
     url = "https://nikkei225jp.com/data/touraku.php"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -102,7 +98,6 @@ def fetch_toraku_ratio():
             raise ValueError("テーブルが見つかりません")
 
         rows = table.find_all("tr")
-        # ヘッダーから「25日」列を探す
         headers = [th.get_text(strip=True) for th in rows[0].find_all(["th", "td"])]
         idx_25 = next((i for i, h in enumerate(headers) if "25" in h), None)
         if idx_25 is None:
@@ -134,6 +129,8 @@ def fetch_toraku_ratio():
     except Exception as e:
         print(f"[WARN] 騰落レシオ取得失敗: {e}")
         return None, 0.0, str(e)[:20]
+
+
 def get_history_df(ticker: str, period: str = "6mo"):
     try:
         df = yf.Ticker(ticker).history(period=period)
@@ -239,11 +236,9 @@ def main():
     now = datetime.now(jst)
     print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] データ取得を開始します...")
 
-    # 自動取得①：日本10年債利回り（財務省）＆ 騰落レシオ（日経プロフィル）
     jp10y_now, jp10y_diff, jp10y_date = fetch_jp_10y_yield()
     toraku_val, toraku_diff, toraku_date = fetch_toraku_ratio()
 
-    # 自動取得②：主要指数・為替・金利（yfinance）
     df_n225 = get_history_df("^N225", "3mo")
     df_sp500 = get_history_df("^GSPC", "3mo")
     df_usdjpy = get_history_df("JPY=X", "3mo")
@@ -259,7 +254,6 @@ def main():
     vix_now = round(df_vix["Close"].iloc[-1], 1) if df_vix is not None else 15.0
     vix_diff = round(df_vix["Close"].iloc[-1] - df_vix["Close"].iloc[-6], 1) if (df_vix is not None and len(df_vix) >= 6) else 0.0
 
-    # 騰落レシオの表示用テキスト整形
     if toraku_val is not None:
         toraku_display = f"{toraku_val:.1f}%"
         toraku_sub = f"基準日: {toraku_date} / 120%超で過熱"
@@ -273,17 +267,15 @@ def main():
         else:
             toraku_right = "中立圏・押し目余地"
             toraku_status = "neutral"
-else:
+    else:
         toraku_display = MANUAL_CONFIG["toraku_ratio_fallback"]
         toraku_sub = f"取得エラー({toraku_date}) / 固定値"
         toraku_diff_str = "120%超で過熱警戒"
         toraku_right = "要確認"
         toraku_status = "neutral"
 
-    # 占星術イベント計算
     timeline_events, chart_markers = get_astro_events(now)
 
-    # チャート用データ作成
     labels = []
     nikkei_actual = []
     sp500_actual = []
@@ -314,7 +306,6 @@ else:
         nikkei_bull.append(round(last_n225 * (1 + 0.004 * step), 0))
         nikkei_bear.append(round(last_n225 * (1 - 0.005 * step), 0))
 
-    # 東証8セクター騰落率
     sectors_data = []
     for sec in SECTOR_ETFS:
         df_sec = get_history_df(sec["ticker"], "6mo")
@@ -339,116 +330,10 @@ else:
         f"一方、<strong>「{bottom1['name']}（{bottom1['m1']:+.1f}%）」</strong>から資金が流出中。"
     )
 
-    # 相場マトリクス判定（ドル円150円基準 × 米10年4.0%または日本10年1.0%基準）
     is_weak_yen = usdjpy_now >= 150.0
     is_high_rate = (us10y_now >= 4.0) or (jp10y_now >= 1.0)
     if is_weak_yen and is_high_rate:
         active_matrix = 0
     elif is_weak_yen and not is_high_rate:
         active_matrix = 1
-    elif not is_weak_yen and is_high_rate:
-        active_matrix = 2
-    else:
-        active_matrix = 3
-
-    dashboard_data = {
-        "baseDate": now.strftime("%Y-%m-%d %H:%M JST（自動取得）"),
-        "activeMatrixIndex": active_matrix,
-        "kpis": [
-            {
-                "label": "① ドル円 (USD/JPY)",
-                "value": f"{usdjpy_now:.2f}円",
-                "subValue": f"想定為替(145円)比: {usdjpy_now - 145.0:+.2f}円",
-                "diffLeft": f"前月比: {usdjpy_mom:+.1f}%",
-                "diffRight": "円安・外需追い風" if usdjpy_now >= 148 else "円高・内需優位",
-                "status": "up" if usdjpy_mom >= 0 else "down"
-            },
-            {
-                "label": "② 日米10年債金利差 / 日本10年",
-                "value": f"{rate_diff:.2f}% (日:{jp10y_now:.2f}%)",
-                "subValue": f"米10年: {us10y_now:.2f}% / 財務省({jp10y_date})",
-                "diffLeft": f"日本10年前日差: {jp10y_diff:+.3f}%",
-                "diffRight": "銀行・保険に影響",
-                "status": "up" if jp10y_diff >= 0 else "neutral"
-            },
-            {
-                "label": "③ 日銀短観（大企業製造業DI）",
-                "value": MANUAL_CONFIG["tankan_di"],
-                "subValue": MANUAL_CONFIG["tankan_sub"],
-                "diffLeft": MANUAL_CONFIG["tankan_diff"],
-                "diffRight": "国内シクリカル指標",
-                "status": "up"
-            },
-            {
-                "label": "④ 米ISM製造業景況指数",
-                "value": MANUAL_CONFIG["ism_mfg"],
-                "subValue": MANUAL_CONFIG["ism_sub"],
-                "diffLeft": MANUAL_CONFIG["ism_diff"],
-                "diffRight": "50超えで景気拡大",
-                "status": "up" if float(MANUAL_CONFIG["ism_mfg"]) >= 50.0 else "down"
-            },
-            {
-                "label": "⑤ 東証プライム 騰落レシオ(25日)",
-                "value": toraku_display,
-                "subValue": toraku_sub,
-                "diffLeft": toraku_diff_str,
-                "diffRight": toraku_right,
-                "status": toraku_status
-            },
-            {
-                "label": "⑥ 米国VIX指数（恐怖指数）",
-                "value": f"{vix_now:.1f}",
-                "subValue": "海外勢リスク許容度指標",
-                "diffLeft": f"前週比: {vix_diff:+.1f}",
-                "diffRight": "20以下で安定圏" if vix_now <= 20 else "ボラ拡大警戒",
-                "status": "up" if vix_now <= 20 else "down"
-            }
-        ],
-        "matrices": [
-            {
-                "title": "① 円安 × 金利上昇",
-                "badgeText": "円安 × 金利上昇（銀行・外需バリュー優位）",
-                "desc": "<strong>【主力】銀行・保険・自動車・商社</strong><br>日米とも景気底堅くインフレ残存。日本の割安バリュー・シクリカルが最も輝く局面。"
-            },
-            {
-                "title": "② 円安 × 金利低下",
-                "badgeText": "円安 × 金利低下（半導体・輸出グロース優位）",
-                "desc": "<strong>【主力】半導体・電気機器・機械</strong><br>米利下げ期待＋日本緩和維持。日経平均の値がさハイテク株が指数を牽引。"
-            },
-            {
-                "title": "③ 円高 × 金利上昇",
-                "badgeText": "円高 × 金利上昇（内需・金融ディフェンシブ）",
-                "desc": "<strong>【主力】銀行・小売・陸運・不動産</strong><br>日銀タカ派化・米景気減速。輸出株は逆風、輸入コスト減の内需株へ資金シフト。"
-            },
-            {
-                "title": "④ 円高 × 金利低下",
-                "badgeText": "円高 × 金利低下（ディフェンシブ・キャッシュ重視）",
-                "desc": "<strong>【主力】医薬品・食料品・通信</strong><br>世界的な景気後退（リスクオフ）。シクリカルは手仕舞い、高配当ディフェンシブへ避難。"
-            }
-        ],
-        "chart": {
-            "labels": labels,
-            "nikkeiActual": nikkei_actual,
-            "nikkeiBull": nikkei_bull,
-            "nikkeiBear": nikkei_bear,
-            "sp500Actual": sp500_actual
-        },
-        "timelineEvents": timeline_events,
-        "sectors": sectors_data,
-        "sectorObservation": sector_obs,
-        "defaultScenarios": {
-            "past": f"【自動取得サマリー】ドル円 {usdjpy_now:.2f}円、日本10年債 {jp10y_now:.2f}%（米10年 {us10y_now:.2f}%）、騰落レシオ {toraku_display}。1ヶ月資金流入トップは「{top1['name']}」。",
-            "bull": "【条件】米国株の底堅さと円安基調が維持される場合。\n【日本株戦略】ネットキャッシュ比率の高い割安シクリカル（機械・化学・商社）を押し目買い。",
-            "bear": "【条件】日銀タカ派化や米指標悪化で急激な円高（147円割れ等）が進行した場合。\n【日本株戦略】外需株を手仕舞いし、逆行・重要イベント通過までキャッシュ比率を引き上げる。"
-        }
-    }
-
-    js_content = f"const DASHBOARD_DATA = {json.dumps(dashboard_data, ensure_ascii=False, indent=2)};\n"
-    with open("data.js", "w", encoding="utf-8") as f:
-        f.write(js_content)
-
-    print("完了: data.js を最新データで更新しました！")
-
-
-if __name__ == "__main__":
-    main()
+    elif not is_weak_
