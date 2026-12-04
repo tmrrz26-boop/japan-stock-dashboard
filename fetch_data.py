@@ -273,9 +273,9 @@ def main():
         else:
             toraku_right = "中立圏・押し目余地"
             toraku_status = "neutral"
-    else:
+else:
         toraku_display = MANUAL_CONFIG["toraku_ratio_fallback"]
-        toraku_sub = "フォールバック値表示中"
+        toraku_sub = f"取得エラー({toraku_date}) / 固定値"
         toraku_diff_str = "120%超で過熱警戒"
         toraku_right = "要確認"
         toraku_status = "neutral"
