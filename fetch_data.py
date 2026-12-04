@@ -11,19 +11,14 @@ from bs4 import BeautifulSoup
 # 1. 手動更新・フォールバック設定エリア
 # ==========================================
 MANUAL_CONFIG = {
-    # 財務省CSV取得失敗時のフォールバック値
     "jp_10y_yield_fallback": 1.05,
-    # 騰落レシオ取得失敗時のフォールバック値
     "toraku_ratio_fallback": "112.5%",
-    # 日銀短観（大企業製造業DI）※四半期更新
     "tankan_di": "+14",
     "tankan_sub": "先行きDI: +15（改善継続）",
     "tankan_diff": "前回比: +2pt",
-    # 米ISM製造業景況指数 ※月次更新
     "ism_mfg": "51.2",
     "ism_sub": "新規受注: 52.4（50超え拡大）",
     "ism_diff": "前回: 49.8",
-    # 日米政治・金融イベント
     "politics_events": [
         {
             "date": "12/17-18",
@@ -33,7 +28,6 @@ MANUAL_CONFIG = {
     ]
 }
 
-# 東証8セクターの代替ETF（NEXT FUNDS 東証業種別ETF）
 SECTOR_ETFS = [
     {"ticker": "1631.T", "name": "銀行・保険", "tag": "金利"},
     {"ticker": "1624.T", "name": "機械・鉄鋼・化学", "tag": "景気敏感"},
@@ -50,7 +44,6 @@ SECTOR_ETFS = [
 # 2. 自動取得関数群（日本10年債 / 騰落レシオ / yfinance）
 # ==========================================
 def fetch_jp_10y_yield():
-    """財務省「国債金利情報（当月分CSV）」から最新の日本10年債利回りを取得"""
     url = "https://www.mof.go.jp/jgbs/reference/interest_rate/jgbcm.csv"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -80,12 +73,11 @@ def fetch_jp_10y_yield():
         print(f"[OK] 日本10年債利回り取得成功: {latest_val}% ({latest_date})")
         return latest_val, diff_val, latest_date
     except Exception as e:
-        print(f"[WARN] 日本10年債利回りの自動取得に失敗（フォールバック使用）: {e}")
+        print(f"[WARN] 日本10年債利回りの自動取得に失敗: {e}")
         return MANUAL_CONFIG["jp_10y_yield_fallback"], 0.0, "固定値"
 
 
 def fetch_toraku_ratio():
-    """東証プライム25日騰落レシオと最新基準日を確実に取得する"""
     url = "https://nikkei225jp.com/data/touraku.php"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -293,8 +285,8 @@ def main():
             sp500_actual.append(sp_val)
 
     last_n225 = nikkei_actual[-1] if nikkei_actual else 39000
-    nikkei_bull = [None] * (len(nikkei_actual) - 1) + [last_n225]
-    nikkei_bear = [None] * (len(nikkei_actual) - 1) + [last_n225]
+    nikkei_bull = [None] * (len(nikkei_actual) - 1) + [last_n25]
+    nikkei_bear = [None] * (len(nikkei_actual) - 1) + [last_n25]
 
     for step in range(1, 6):
         future_dt = now + timedelta(days=step * 2)
@@ -336,4 +328,110 @@ def main():
         active_matrix = 0
     elif is_weak_yen and not is_high_rate:
         active_matrix = 1
-    elif not is_weak_
+    elif not is_weak_yen and is_high_rate:
+        active_matrix = 2
+    else:
+        active_matrix = 3
+
+    dashboard_data = {
+        "baseDate": now.strftime("%Y-%m-%d %H:%M JST（自動取得）"),
+        "activeMatrixIndex": active_matrix,
+        "kpis": [
+            {
+                "label": "① ドル円 (USD/JPY)",
+                "value": f"{usdjpy_now:.2f}円",
+                "subValue": f"想定為替(145円)比: {usdjpy_now - 145.0:+.2f}円",
+                "diffLeft": f"前月比: {usdjpy_mom:+.1f}%",
+                "diffRight": "円安・外需追い風" if usdjpy_now >= 148 else "円高・内需優位",
+                "status": "up" if usdjpy_mom >= 0 else "down"
+            },
+            {
+                "label": "② 日米10年債金利差 / 日本10年",
+                "value": f"{rate_diff:.2f}% (日:{jp10y_now:.2f}%)",
+                "subValue": f"米10年: {us10y_now:.2f}% / 財務省({jp10y_date})",
+                "diffLeft": f"日本10年前日差: {jp10y_diff:+.3f}%",
+                "diffRight": "銀行・保険に影響",
+                "status": "up" if jp10y_diff >= 0 else "neutral"
+            },
+            {
+                "label": "③ 日銀短観（大企業製造業DI）",
+                "value": MANUAL_CONFIG["tankan_di"],
+                "subValue": MANUAL_CONFIG["tankan_sub"],
+                "diffLeft": MANUAL_CONFIG["tankan_diff"],
+                "diffRight": "国内シクリカル指標",
+                "status": "up"
+            },
+            {
+                "label": "④ 米ISM製造業景況指数",
+                "value": MANUAL_CONFIG["ism_mfg"],
+                "subValue": MANUAL_CONFIG["ism_sub"],
+                "diffLeft": MANUAL_CONFIG["ism_diff"],
+                "diffRight": "50超えで景気拡大",
+                "status": "up" if float(MANUAL_CONFIG["ism_mfg"]) >= 50.0 else "down"
+            },
+            {
+                "label": "⑤ 東証プライム 騰落レシオ(25日)",
+                "value": toraku_display,
+                "subValue": toraku_sub,
+                "diffLeft": toraku_diff_str,
+                "diffRight": toraku_right,
+                "status": toraku_status
+            },
+            {
+                "label": "⑥ 米国VIX指数（恐怖指数）",
+                "value": f"{vix_now:.1f}",
+                "subValue": "海外勢リスク許容度指標",
+                "diffLeft": f"前週比: {vix_diff:+.1f}",
+                "diffRight": "20以下で安定圏" if vix_now <= 20 else "ボラ拡大警戒",
+                "status": "up" if vix_now <= 20 else "down"
+            }
+        ],
+        "matrices": [
+            {
+                "title": "① 円安 × 金利上昇",
+                "badgeText": "円安 × 金利上昇（銀行・外需バリュー優位）",
+                "desc": "<strong>【主力】銀行・保険・自動車・商社</strong><br>日米とも景気底堅くインフレ残存。日本の割安バリュー・シクリカルが最も輝く局面。"
+            },
+            {
+                "title": "② 円安 × 金利低下",
+                "badgeText": "円安 × 金利低下（半導体・輸出グロース優位）",
+                "desc": "<strong>【主力】半導体・電気機器・機械</strong><br>米利下げ期待＋日本緩和維持。日経平均の値がさハイテク株が指数を牽引。"
+            },
+            {
+                "title": "③ 円高 × 金利上昇",
+                "badgeText": "円高 × 金利上昇（内需・金融ディフェンシブ）",
+                "desc": "<strong>【主力】銀行・小売・陸運・不動産</strong><br>日銀タカ派化・米景気減速。輸出株は逆風、輸入コスト減の内需株へ資金シフト。"
+            },
+            {
+                "title": "④ 円高 × 金利低下",
+                "badgeText": "円高 × 金利低下（ディフェンシブ・キャッシュ重視）",
+                "desc": "<strong>【主力】医薬品・食料品・通信</strong><br>世界的な景気後退（リスクオフ）。シクリカルは手仕舞い、高配当ディフェンシブへ避難。"
+            }
+        ],
+        "chart": {
+            "labels": labels,
+            "nikkeiActual": nikkei_actual,
+            "nikkeiBull": nikkei_bull,
+            "nikkeiBear": nikkei_bear,
+            "sp500Actual": sp500_actual
+        },
+        "timelineEvents": timeline_events,
+        "sectors": sectors_data,
+        "sectorObservation": sector_obs,
+        "defaultScenarios": {
+            "past": f"【自動取得サマリー】ドル円 {usdjpy_now:.2f}円、日本10年債 {jp10y_now:.2f}%（米10年 {us10y_now:.2f}%）、騰落レシオ {toraku_display}。1ヶ月資金流入トップは「{top1['name']}」。",
+            "bull": "【条件】米国株の底堅さと円安基調が維持される場合。\n【日本株戦略】ネットキャッシュ比率の高い割安シクリカル（機械・化学・商社）を押し目買い。",
+            "bear": "【条件】日銀タカ派化や米指標悪化で急激な円高（147円割れ等）が進行した場合。\n【日本株戦略】外需株を手仕舞いし、逆行・重要イベント通過までキャッシュ比率を引き上げる。"
+        }
+    }
+
+    js_content = f"const DASHBOARD_DATA = {json.dumps(dashboard_data, ensure_ascii=False, indent=2)};\n"
+    with open("data.js", "w", encoding="utf-8") as f:
+        f.write(js_content)
+
+    print("完了: data.js を最新データで更新しました！")
+
+
+if __name__ == "__main__":
+    main()
+# === END OF FILE ===
