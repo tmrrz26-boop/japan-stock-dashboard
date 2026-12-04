@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import urllib.request
 from datetime import datetime, timedelta, timezone
 import pandas as pd
@@ -44,6 +45,7 @@ SECTOR_ETFS = [
 # 2. 自動取得関数群（日本10年債 / 騰落レシオ / yfinance）
 # ==========================================
 def fetch_jp_10y_yield():
+    """財務省CSVから「10年」列に完全一致する日本10年債利回りを取得"""
     url = "https://www.mof.go.jp/jgbs/reference/interest_rate/jgbcm.csv"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -54,20 +56,24 @@ def fetch_jp_10y_yield():
 
         header_idx = 0
         for i, line in enumerate(lines):
-            if "10年" in line:
+            cols = [c.strip() for c in line.split(",")]
+            if "10年" in cols:
                 header_idx = i
                 break
 
         df = pd.read_csv(io.StringIO("\n".join(lines[header_idx:])))
-        col_10y = [c for c in df.columns if "10年" in str(c)][0]
+        df.columns = [str(c).strip() for c in df.columns]
+
+        if "10年" not in df.columns:
+            raise ValueError(f"10年列が見つかりません: {list(df.columns)}")
+
         date_col = df.columns[0]
+        df["10年"] = pd.to_numeric(df["10年"], errors="coerce")
+        df = df.dropna(subset=["10年"])
 
-        df[col_10y] = pd.to_numeric(df[col_10y], errors="coerce")
-        df = df.dropna(subset=[col_10y])
-
-        latest_val = round(float(df[col_10y].iloc[-1]), 3)
+        latest_val = round(float(df["10年"].iloc[-1]), 3)
         latest_date = str(df[date_col].iloc[-1]).strip()
-        prev_val = round(float(df[col_10y].iloc[-2]), 3) if len(df) >= 2 else latest_val
+        prev_val = round(float(df["10年"].iloc[-2]), 3) if len(df) >= 2 else latest_val
         diff_val = round(latest_val - prev_val, 3)
 
         print(f"[OK] 日本10年債利回り取得成功: {latest_val}% ({latest_date})")
@@ -78,6 +84,7 @@ def fetch_jp_10y_yield():
 
 
 def fetch_toraku_ratio():
+    """ページ内の全テーブルを走査して東証プライム25日騰落レシオを取得"""
     url = "https://nikkei225jp.com/data/touraku.php"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -85,42 +92,60 @@ def fetch_toraku_ratio():
             html = res.read().decode("utf-8", errors="ignore")
 
         soup = BeautifulSoup(html, "html.parser")
-        table = soup.find("table")
-        if not table:
+        tables = soup.find_all("table")
+        if not tables:
             raise ValueError("テーブルが見つかりません")
 
-        rows = table.find_all("tr")
-        headers = [th.get_text(strip=True) for th in rows[0].find_all(["th", "td"])]
-        idx_25 = next((i for i, h in enumerate(headers) if "25" in h), None)
-        if idx_25 is None:
-            raise ValueError("25日列が見つかりません")
+        for table in tables:
+            rows = table.find_all("tr")
+            if len(rows) < 3:
+                continue
 
-        valid_vals = []
-        for r in rows[1:]:
-            cols = [td.get_text(strip=True) for td in r.find_all(["th", "td"])]
-            if len(cols) > idx_25:
-                date_text = cols[0]
-                val_str = cols[idx_25].replace("%", "").replace(",", "").strip()
-                try:
-                    val_float = float(val_str)
-                    valid_vals.append((date_text, val_float))
-                    if len(valid_vals) >= 2:
+            # ヘッダー行から「25」を含む列インデックスを探す
+            idx_25 = None
+            data_start_row = 1
+            for r_idx in range(min(3, len(rows))):
+                cells = [c.get_text(strip=True) for c in rows[r_idx].find_all(["th", "td"])]
+                for c_idx, text in enumerate(cells):
+                    if "25" in text and ("日" in text or text == "25"):
+                        idx_25 = c_idx
+                        data_start_row = r_idx + 1
                         break
-                except ValueError:
-                    continue
+                if idx_25 is not None:
+                    break
 
-        if not valid_vals:
-            raise ValueError("数値行が見つかりません")
+            if idx_25 is None:
+                continue
 
-        latest_date, latest_val = valid_vals[0]
-        prev_val = valid_vals[1][1] if len(valid_vals) >= 2 else latest_val
-        diff_val = round(latest_val - prev_val, 1)
+            valid_vals = []
+            for r in rows[data_start_row:]:
+                cols = [td.get_text(strip=True) for td in r.find_all(["th", "td"])]
+                if len(cols) > idx_25:
+                    date_text = cols[0]
+                    # 日付らしい文字列（数字とスラッシュ等）か確認
+                    if not re.search(r"\d+[/\-年月]\d+", date_text):
+                        continue
+                    val_str = cols[idx_25].replace("%", "").replace(",", "").strip()
+                    try:
+                        val_float = float(val_str)
+                        if 30.0 <= val_float <= 250.0:
+                            valid_vals.append((date_text, val_float))
+                            if len(valid_vals) >= 2:
+                                break
+                    except ValueError:
+                        continue
 
-        print(f"[OK] 東証プライム25日騰落レシオ取得成功: {latest_val}% ({latest_date})")
-        return latest_val, diff_val, latest_date
+            if valid_vals:
+                latest_date, latest_val = valid_vals[0]
+                prev_val = valid_vals[1][1] if len(valid_vals) >= 2 else latest_val
+                diff_val = round(latest_val - prev_val, 1)
+                print(f"[OK] 東証プライム25日騰落レシオ取得成功: {latest_val}% ({latest_date})")
+                return latest_val, diff_val, latest_date
+
+        raise ValueError("対象テーブルの解析不一致")
     except Exception as e:
         print(f"[WARN] 騰落レシオ取得失敗: {e}")
-        return None, 0.0, str(e)[:20]
+        return None, 0.0, str(e)[:18]
 
 
 def get_history_df(ticker: str, period: str = "6mo"):
@@ -285,8 +310,8 @@ def main():
             sp500_actual.append(sp_val)
 
     last_n225 = nikkei_actual[-1] if nikkei_actual else 39000
-    nikkei_bull = [None] * (len(nikkei_actual) - 1) + [last_n25]
-    nikkei_bear = [None] * (len(nikkei_actual) - 1) + [last_n25]
+    nikkei_bull = [None] * (len(nikkei_actual) - 1) + [last_n225]
+    nikkei_bear = [None] * (len(nikkei_actual) - 1) + [last_n225]
 
     for step in range(1, 6):
         future_dt = now + timedelta(days=step * 2)
@@ -434,4 +459,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-# === END OF FILE ===
