@@ -88,8 +88,9 @@ def fetch_jp_10y_yield():
 
 
 def fetch_toraku_ratio():
-    """日経平均プロフィルから最新の東証プライム25日騰落レシオを取得"""
-    url = "https://indexes.nikkei.co.jp/nkave/archives/data?list=advdec"
+    """東証プライム25日騰落レシオと最新基準日を確実に取得する"""
+    # 騰落レシオ公開サイト（静的HTMLでテーブルが安定しているソース）
+    url = "https://nikkei225jp.com/data/touraku.php"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=15) as res:
@@ -98,32 +99,31 @@ def fetch_toraku_ratio():
         soup = BeautifulSoup(html, "html.parser")
         table = soup.find("table")
         if not table:
-            raise ValueError("テーブル要素が見つかりません")
+            raise ValueError("テーブルが見つかりません")
 
         rows = table.find_all("tr")
-        # ヘッダー行から「25日」の列インデックスを探す
+        # ヘッダーから「25日」列を探す
         headers = [th.get_text(strip=True) for th in rows[0].find_all(["th", "td"])]
         idx_25 = next((i for i, h in enumerate(headers) if "25" in h), None)
         if idx_25 is None:
             raise ValueError("25日列が見つかりません")
 
-        # 最新のデータ行（2行目以降で数値が入っている最初の行）を取得
         valid_vals = []
-        latest_date = ""
         for r in rows[1:]:
             cols = [td.get_text(strip=True) for td in r.find_all(["th", "td"])]
             if len(cols) > idx_25:
+                date_text = cols[0]
                 val_str = cols[idx_25].replace("%", "").replace(",", "").strip()
                 try:
                     val_float = float(val_str)
-                    valid_vals.append((cols[0], val_float))
+                    valid_vals.append((date_text, val_float))
                     if len(valid_vals) >= 2:
                         break
                 except ValueError:
                     continue
 
         if not valid_vals:
-            raise ValueError("有効な数値行が見つかりません")
+            raise ValueError("数値行が見つかりません")
 
         latest_date, latest_val = valid_vals[0]
         prev_val = valid_vals[1][1] if len(valid_vals) >= 2 else latest_val
@@ -132,10 +132,8 @@ def fetch_toraku_ratio():
         print(f"[OK] 東証プライム25日騰落レシオ取得成功: {latest_val}% ({latest_date})")
         return latest_val, diff_val, latest_date
     except Exception as e:
-        print(f"[WARN] 騰落レシオの自動取得に失敗（フォールバック使用）: {e}")
-        return None, 0.0, "固定値"
-
-
+        print(f"[WARN] 騰落レシオ取得失敗: {e}")
+        return None, 0.0, str(e)[:20]
 def get_history_df(ticker: str, period: str = "6mo"):
     try:
         df = yf.Ticker(ticker).history(period=period)
